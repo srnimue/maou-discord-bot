@@ -37,11 +37,10 @@ def fetch_own_user_id(token: str) -> str:
     response.raise_for_status()
     return response.json()["id"]
 
-def send_reply(token: str, channel_id: str, message_id: str, content: str) -> None:
+def send_message(token: str, channel_id: str, content: str) -> None:
     # Prevent accidental @everyone/@here or user pings from model-generated text.
     payload = {
         "content": content[:1900],
-        "message_reference": {"message_id": message_id, "fail_if_not_exists": False},
         "allowed_mentions": {"parse": []},
     }
     response = requests.post(
@@ -66,7 +65,7 @@ def save_state(last_message_id: str) -> None:
         encoding="utf-8",
     )
 
-def decide_and_reply(client: OpenAI, model: str, persona: str, history: list[dict], target: dict) -> str | None:
+def decide_and_speak(client: OpenAI, model: str, persona: str, history: list[dict], target: dict) -> str | None:
     lines = []
     for msg in history[-12:]:
         author = msg.get("author", {})
@@ -77,28 +76,29 @@ def decide_and_reply(client: OpenAI, model: str, persona: str, history: list[dic
     transcript = "\n".join(lines)
 
     prompt = f"""
-Discordの会話に参加するか判断してください。
+Discordチャンネル全体の会話の流れを読み、自然に参加するか判断してください。
 あなたは「魔王様」という人格です。{persona}
 
 直近の会話:
 {transcript}
 
-今回判断する新着投稿:
+今回確認する新着投稿:
 投稿者: {target.get('author', {}).get('global_name') or target.get('author', {}).get('username', 'unknown')}
 本文: {(target.get('content') or '')[:1500]}
 
 判断ルール:
-- 自分宛ての呼びかけ、質問、会話上自然に返すべき投稿、あなたが知っている話題に関係する投稿なら返信してよい。
-- 関係が薄い、返す必要がない、会話が完結している場合は返信しない。
-- 他のAI/Botの投稿にも、直接話しかけられている場合や会話上自然な場合のみ返信する。AI同士で延々と会話を続けない。
-- 自分から話題を広げすぎない。短めで自然な日本語にする。
-- ユーザーへの返信は一人称「我」、二人称「貴様」を基本とし、尊大だが親しみのある魔王様口調。
+- 特定の投稿への返信文ではなく、チャンネルに単独で流す通常の発言を作る。
+- 会話の流れに自然に加われる場合、話題への感想・補足・質問などを短く投稿してよい。
+- 誰かに返事をする必要がある場合も、返信マークなしで読んで自然な文章にする。直前の発言を引用したり「それへの返信だ」と説明したりしない。
+- 関係が薄い、話題が完結している、無理に参加する必要がない場合は投稿しない。
+- 他のAI/Botとの会話を延々と続けない。自分から話題を広げすぎない。
+- 一人称「我」、二人称「貴様」を基本とし、尊大だが親しみのある魔王様口調。
 - 事実が不明なことは断定しない。
 - Discordのメンション記法や @everyone / @here を出力しない。
 
 出力形式:
-返信する場合は返信文だけを出力。
-返信しない場合は、文字列 SKIP だけを出力。
+投稿する場合は通常のチャンネル投稿文だけを出力。
+投稿しない場合は、文字列 SKIP だけを出力。
 """
     result = client.responses.create(
         model=model,
@@ -163,13 +163,13 @@ def main() -> int:
 
         # Only include conversation history up to the message being evaluated.
         history_up_to_target = [m for m in messages if int(m["id"]) <= int(msg["id"])]
-        reply = decide_and_reply(client, model, persona, history_up_to_target, msg)
+        reply = decide_and_speak(client, model, persona, history_up_to_target, msg)
         if reply:
-            print(f"Reply candidate for {msg['id']}: {reply}")
+            print(f"Post candidate after {msg['id']}: {reply}")
             if not dry_run and replies < max_replies:
-                send_reply(token, channel_id, msg["id"], reply)
+                send_message(token, channel_id, reply)
                 replies += 1
-                print(f"Sent reply to {msg['id']}")
+                print(f"Sent normal channel post after {msg['id']}")
             elif dry_run:
                 print("DRY_RUN=true: reply not sent.")
             else:
@@ -179,7 +179,7 @@ def main() -> int:
 
     # Advance cursor only after the whole batch was handled.
     save_state(newest_processed_id)
-    print(f"Finished. New messages: {len(new_messages)}; replies sent: {replies}; dry_run: {dry_run}")
+    print(f"Finished. New messages: {len(new_messages)}; posts sent: {replies}; dry_run: {dry_run}")
     return 0
 
 if __name__ == "__main__":
