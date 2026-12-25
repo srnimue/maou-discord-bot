@@ -149,16 +149,17 @@ def main() -> int:
     replies = 0
     newest_processed_id = last_id
 
-    for index, msg in enumerate(new_messages):
-            if not dry_run and replies >= max_replies:
+for index, msg in enumerate(new_messages):
+    if not dry_run and replies >= max_replies:
         newest_processed_id = new_messages[-1]["id"]
         print("Reply limit reached; skipping remaining messages.")
         break
-        newest_processed_id = msg["id"]
-        author = msg.get("author", {})
-        if author.get("id") == own_user_id:
-            print(f"Skip own message {msg['id']}")
-            continue
+
+    newest_processed_id = msg["id"]
+    author = msg.get("author", {})
+    if author.get("id") == own_user_id:
+        print(f"Skip own message {msg['id']}")
+        continue
 
         content = (msg.get("content") or "").strip()
         if not content:
