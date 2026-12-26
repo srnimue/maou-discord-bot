@@ -149,23 +149,38 @@ def main() -> int:
     replies = 0
     newest_processed_id = last_id
 
-for index, msg in enumerate(new_messages):
-    if not dry_run and replies >= max_replies:
-        newest_processed_id = new_messages[-1]["id"]
-        print("Reply limit reached; skipping remaining messages.")
-        break
+    for index, msg in enumerate(new_messages):
+        if not dry_run and replies >= max_replies:
+            newest_processed_id = new_messages[-1]["id"]
+            print("Reply limit reached; skipping remaining messages.")
+            break
 
-    newest_processed_id = msg["id"]
-    author = msg.get("author", {})
-    if author.get("id") == own_user_id:
-        print(f"Skip own message {msg['id']}")
-        continue
+        newest_processed_id = msg["id"]
+        author = msg.get("author", {})
+        if author.get("id") == own_user_id:
+            print(f"Skip own message {msg['id']}")
+            continue
 
         content = (msg.get("content") or "").strip()
         if not content:
             print(f"Skip empty message {msg['id']}")
             continue
 
+        # Only include conversation history up to the message being evaluated.
+        history_up_to_target = [m for m in messages if int(m["id"]) <= int(msg["id"])]
+        reply = decide_and_speak(client, model, persona, history_up_to_target, msg)
+        if reply:
+            print(f"Post candidate after {msg['id']}: {reply}")
+            if not dry_run and replies < max_replies:
+                send_message(token, channel_id, reply)
+                replies += 1
+                print(f"Sent normal channel post after {msg['id']}")
+            elif dry_run:
+                print("DRY_RUN=true: reply not sent.")
+            else:
+                print("Reply limit reached; not sent.")
+        else:
+            print(f"SKIP message {msg['id']}")
         # Only include conversation history up to the message being evaluated.
         history_up_to_target = [m for m in messages if int(m["id"]) <= int(msg["id"])]
         reply = decide_and_speak(client, model, persona, history_up_to_target, msg)
