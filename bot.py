@@ -38,11 +38,7 @@ def fetch_own_user_id(token: str) -> str:
     return response.json()["id"]
 
 def send_message(token: str, channel_id: str, content: str) -> None:
-    # Prevent accidental @everyone/@here or user pings from model-generated text.
-    payload = {
-        "content": content[:1900],
-        "allowed_mentions": {"parse": []},
-    }
+    payload = {"content": content[:1900], "allowed_mentions": {"parse": []}}
     response = requests.post(
         f"{DISCORD_API}/channels/{channel_id}/messages",
         headers=discord_headers(token),
@@ -74,7 +70,6 @@ def decide_and_speak(client: OpenAI, model: str, persona: str, history: list[dic
         if content:
             lines.append(f"{name}: {content[:1200]}")
     transcript = "\n".join(lines)
-
     prompt = f"""
 Discordチャンネル全体の会話の流れを読み、自然に参加するか判断してください。
 あなたは「魔王様」という人格です。{persona}
@@ -106,10 +101,10 @@ Discordチャンネル全体の会話の流れを読み、自然に参加する�
         input=prompt,
         max_output_tokens=350,
     )
-    text = (result.output_text or "").strip()
-    if not text or text.upper() == "SKIP":
+    output = (result.output_text or "").strip()
+    if not output or output.upper() == "SKIP":
         return None
-    return text[:1900]
+    return output[:1900]
 
 def main() -> int:
     token = required_env("DISCORD_BOT_TOKEN")
@@ -133,7 +128,6 @@ def main() -> int:
     state = load_state()
     last_id = state.get("last_message_id")
 
-    # First run establishes a baseline instead of replying to old history.
     if not last_id:
         newest_id = messages[-1]["id"]
         save_state(newest_id)
@@ -166,22 +160,6 @@ def main() -> int:
             print(f"Skip empty message {msg['id']}")
             continue
 
-        # Only include conversation history up to the message being evaluated.
-        history_up_to_target = [m for m in messages if int(m["id"]) <= int(msg["id"])]
-        reply = decide_and_speak(client, model, persona, history_up_to_target, msg)
-        if reply:
-            print(f"Post candidate after {msg['id']}: {reply}")
-            if not dry_run and replies < max_replies:
-                send_message(token, channel_id, reply)
-                replies += 1
-                print(f"Sent normal channel post after {msg['id']}")
-            elif dry_run:
-                print("DRY_RUN=true: reply not sent.")
-            else:
-                print("Reply limit reached; not sent.")
-        else:
-            print(f"SKIP message {msg['id']}")
-        # Only include conversation history up to the message being evaluated.
         history_up_to_target = [m for m in messages if int(m["id"]) <= int(msg["id"])]
         reply = decide_and_speak(client, model, persona, history_up_to_target, msg)
         if reply:
@@ -197,7 +175,6 @@ def main() -> int:
         else:
             print(f"SKIP message {msg['id']}")
 
-    # Advance cursor only after the whole batch was handled.
     save_state(newest_processed_id)
     print(f"Finished. New messages: {len(new_messages)}; posts sent: {replies}; dry_run: {dry_run}")
     return 0
