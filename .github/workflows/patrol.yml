@@ -10,7 +10,7 @@ on:
         type: boolean
 
   schedule:
-    - cron: "17 12 * * *"
+    - cron: "17 22 * * *"
 
 permissions:
   contents: write
