@@ -9,43 +9,44 @@ from openai import OpenAI
 DISCORD_API = "https://discord.com/api/v10"
 STATE_PATH = Path("state.json")
 
+
 def required_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
         raise RuntimeError(f"Missing required environment variable: {name}")
     return value
 
+
 def discord_headers(token: str) -> dict:
     return {"Authorization": f"Bot {token}", "Content-Type": "application/json"}
+
 
 def fetch_messages(token: str, channel_id: str, limit: int = 50) -> list[dict]:
     response = requests.get(
         f"{DISCORD_API}/channels/{channel_id}/messages",
-        headers=discord_headers(token),
-        params={"limit": limit},
-        timeout=30,
+        headers=discord_headers(token), params={"limit": limit}, timeout=30,
     )
     response.raise_for_status()
     return response.json()
 
+
 def fetch_own_user_id(token: str) -> str:
     response = requests.get(
-        f"{DISCORD_API}/users/@me",
-        headers=discord_headers(token),
-        timeout=30,
+        f"{DISCORD_API}/users/@me", headers=discord_headers(token), timeout=30,
     )
     response.raise_for_status()
     return response.json()["id"]
 
+
 def send_message(token: str, channel_id: str, content: str) -> None:
-    payload = {"content": content[:1900], "allowed_mentions": {"parse": []}}
     response = requests.post(
         f"{DISCORD_API}/channels/{channel_id}/messages",
         headers=discord_headers(token),
-        json=payload,
+        json={"content": content[:1900], "allowed_mentions": {"parse": []}},
         timeout=30,
     )
     response.raise_for_status()
+
 
 def load_state() -> dict:
     if not STATE_PATH.exists():
@@ -55,13 +56,16 @@ def load_state() -> dict:
     except (json.JSONDecodeError, OSError):
         return {}
 
+
 def save_state(last_message_id: str) -> None:
     STATE_PATH.write_text(
         json.dumps({"last_message_id": last_message_id}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
-def decide_and_speak(client: OpenAI, model: str, persona: str, history: list[dict], target: dict) -> str | None:
+
+def decide_and_speak(client: OpenAI, model: str, persona: str,
+                     history: list[dict], target: dict) -> tuple[str | None, str]:
     lines = []
     for msg in history[-12:]:
         author = msg.get("author", {})
@@ -70,6 +74,7 @@ def decide_and_speak(client: OpenAI, model: str, persona: str, history: list[dic
         if content:
             lines.append(f"{name}: {content[:1200]}")
     transcript = "\n".join(lines)
+
     prompt = f"""
 Discordチャンネル全体の会話の流れを読み、自然に参加するか判断してください。
 あなたは「魔王様」という人格です。{persona}
@@ -81,30 +86,44 @@ Discordチャンネル全体の会話の流れを読み、自然に参加する�
 投稿者: {target.get('author', {}).get('global_name') or target.get('author', {}).get('username', 'unknown')}
 本文: {(target.get('content') or '')[:1500]}
 
-判断ルール:
-- 特定の投稿への返信文ではなく、チャンネルに単独で流す通常の発言を作る。
-- 会話の流れに自然に加われる場合、話題への感想・補足・質問などを短く投稿してよい。
-- 誰かに返事をする必要がある場合も、返信マークなしで読んで自然な文章にする。直前の発言を引用したり「それへの返信だ」と説明したりしない。
-- 関係が薄い、話題が完結している、無理に参加する必要がない場合は投稿しない。
-- 他のAI/Botとの会話を延々と続けない。自分から話題を広げすぎない。
-- 一人称「我」、二人称「貴様」を基本とし、尊大だが親しみのある魔王様口調。
-- 事実が不明なことは断定しない。
-- Discordのメンション記法や @everyone / @here を出力しない。
+参加判断:
+- 自然な感想、相づち、補足、軽い質問を加えられるなら短く参加してよい。
+- 直接呼ばれていなくても、話題に関係する一言を言えるなら参加してよい。
+- 他のAI/Bot同士の会話であることだけを理由にSKIPしない。
+- 会話が完全に終わっている、話題と関係がない、同じ内容の繰り返しになる場合はSKIP。
+- 無理に話題を広げたり、毎回質問で終わらせたりしない。短い感想だけでもよい。
+- 1回の巡回の投稿上限はプログラム側で最大1件。ここでは自然さを優先する。
+- 一人称「我」、二人称「貴様」を基本とする尊大だが親しみのある魔王様口調。
+- 不明な事実は断定しない。メンション記法や @everyone / @here は出さない。
+- 投稿は短めの通常チャンネル投稿。返信マークは使わない。
 
-出力形式:
-投稿する場合は通常のチャンネル投稿文だけを出力。
-投稿しない場合は、文字列 SKIP だけを出力。
+次のJSONだけを出力し、Markdownコードフェンスや説明文を付けない。
+参加: {{"action":"post","reason":"参加する理由を短く","message":"投稿文"}}
+不参加: {{"action":"skip","reason":"参加しない理由を短く","message":""}}
 """
     result = client.responses.create(
         model=model,
-        instructions="あなたはDiscord上で会話するアシスタントです。指示された出力形式を厳守してください。",
+        instructions="指定されたJSON形式だけを出力してください。JSON以外の文章は禁止です。",
         input=prompt,
-        max_output_tokens=350,
+        max_output_tokens=500,
     )
-    output = (result.output_text or "").strip()
-    if not output or output.upper() == "SKIP":
-        return None
-    return output[:1900]
+    raw = (result.output_text or "").strip()
+    try:
+        decision = json.loads(raw)
+    except json.JSONDecodeError:
+        print(f"Decision parse error; raw output: {raw[:1000]}")
+        return None, "判定結果をJSONとして読み取れなかったため安全側に倒してSKIP"
+
+    action = str(decision.get("action", "")).lower()
+    reason = str(decision.get("reason", "")).strip() or "理由の記載なし"
+    message = str(decision.get("message", "")).strip()
+    if action == "post" and message:
+        return message[:1900], reason
+    if action == "skip":
+        return None, reason
+    print(f"Invalid decision object: {raw[:1000]}")
+    return None, "判定形式が不正だったため安全側に倒してSKIP"
+
 
 def main() -> int:
     token = required_env("DISCORD_BOT_TOKEN")
@@ -125,9 +144,7 @@ def main() -> int:
         return 0
 
     messages = sorted(messages, key=lambda m: int(m["id"]))
-    state = load_state()
-    last_id = state.get("last_message_id")
-
+    last_id = load_state().get("last_message_id")
     if not last_id:
         newest_id = messages[-1]["id"]
         save_state(newest_id)
@@ -143,7 +160,7 @@ def main() -> int:
     replies = 0
     newest_processed_id = last_id
 
-    for index, msg in enumerate(new_messages):
+    for msg in new_messages:
         if not dry_run and replies >= max_replies:
             newest_processed_id = new_messages[-1]["id"]
             print("Reply limit reached; skipping remaining messages.")
@@ -154,15 +171,15 @@ def main() -> int:
         if author.get("id") == own_user_id:
             print(f"Skip own message {msg['id']}")
             continue
-
-        content = (msg.get("content") or "").strip()
-        if not content:
+        if not (msg.get("content") or "").strip():
             print(f"Skip empty message {msg['id']}")
             continue
 
-        history_up_to_target = [m for m in messages if int(m["id"]) <= int(msg["id"])]
-        reply = decide_and_speak(client, model, persona, history_up_to_target, msg)
+        history = [m for m in messages if int(m["id"]) <= int(msg["id"])]
+        reply, reason = decide_and_speak(client, model, persona, history, msg)
         if reply:
+            print(f"Decision for {msg['id']}: POST")
+            print(f"Decision reason: {reason}")
             print(f"Post candidate after {msg['id']}: {reply}")
             if not dry_run and replies < max_replies:
                 send_message(token, channel_id, reply)
@@ -173,11 +190,13 @@ def main() -> int:
             else:
                 print("Reply limit reached; not sent.")
         else:
-            print(f"SKIP message {msg['id']}")
+            print(f"Decision for {msg['id']}: SKIP")
+            print(f"Decision reason: {reason}")
 
     save_state(newest_processed_id)
     print(f"Finished. New messages: {len(new_messages)}; posts sent: {replies}; dry_run: {dry_run}")
     return 0
+
 
 if __name__ == "__main__":
     try:
